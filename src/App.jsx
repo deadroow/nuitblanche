@@ -16,9 +16,53 @@ import {
   broadcastRoomState,
   broadcastKick,
 } from './services/realtimeClient';
+import {
+  createWerewolfGameState,
+  startFirstNight,
+  submitWolfVote,
+  advanceFromWolves,
+  submitSeerInspect,
+  advanceFromSeer,
+  submitWitchActions,
+  resolveNightPhase,
+  startDayVote,
+  castDayVote,
+  resolveDayVote,
+} from './games/loup-garou/engine.js';
+import GameBoard from './games/loup-garou/GameBoard.jsx';
 import LoginScreen from './screens/LoginScreen';
 import HubScreen from './screens/HubScreen';
 import LobbyScreen from './screens/LobbyScreen';
+
+function applyWerewolfAction(currentState, action, actorId) {
+  if (!currentState || !action?.type) return currentState;
+  const { type, payload = {} } = action;
+
+  switch (type) {
+    case 'START_FIRST_NIGHT':
+      return startFirstNight(currentState);
+    case 'WOLF_VOTE':
+      return submitWolfVote(currentState, actorId, payload.targetId);
+    case 'ADVANCE_FROM_WOLVES':
+      return advanceFromWolves(currentState);
+    case 'SEER_INSPECT':
+      return submitSeerInspect(currentState, actorId, payload.targetId);
+    case 'ADVANCE_FROM_SEER':
+      return advanceFromSeer(currentState);
+    case 'WITCH_ACTION':
+      return submitWitchActions(currentState, payload);
+    case 'RESOLVE_NIGHT':
+      return resolveNightPhase(currentState);
+    case 'START_DAY_VOTE':
+      return startDayVote(currentState);
+    case 'DAY_VOTE':
+      return castDayVote(currentState, actorId, payload.targetId);
+    case 'RESOLVE_DAY_VOTE':
+      return resolveDayVote(currentState);
+    default:
+      return currentState;
+  }
+}
 
 export default function App() {
   const {
@@ -35,7 +79,6 @@ export default function App() {
   const [hubError, setHubError] = useState('');
   const [isEditingUsername, setIsEditingUsername] = useState(false);
 
-  // Recharge la salle si un roomCode est déjà en session après un rafraîchissement
   useEffect(() => {
     if (!roomCode) {
       setRoom(null);
@@ -50,7 +93,6 @@ export default function App() {
     setRoom(existing);
   }, [roomCode, clearSessionRoom]);
 
-  // Synchronisation temps réel (Supabase ou fallback local multi-onglets)
   useEffect(() => {
     if (!room?.code) return undefined;
 
@@ -76,6 +118,13 @@ export default function App() {
 
     return () => unsubscribe();
   }, [room?.code, playerId, clearSessionRoom]);
+
+  const syncRoom = (nextRoom) => {
+    if (!nextRoom?.code) return;
+    saveRoom(nextRoom);
+    setRoom(nextRoom);
+    broadcastRoomState(nextRoom);
+  };
 
   const handleLoginContinue = (pseudo) => {
     setUsername(pseudo);
@@ -129,8 +178,7 @@ export default function App() {
     if (!room?.code) return;
     const updated = setRoomGame(room.code, playerId, gameId);
     if (updated) {
-      setRoom(updated);
-      broadcastRoomState(updated);
+      syncRoom({ ...updated, gameState: null });
     }
   };
 
@@ -138,8 +186,7 @@ export default function App() {
     if (!room?.code) return;
     const updated = updateGameSettings(room.code, playerId, gameId, partialSettings);
     if (updated) {
-      setRoom(updated);
-      broadcastRoomState(updated);
+      syncRoom(updated);
     }
   };
 
@@ -160,19 +207,46 @@ export default function App() {
     if (!room?.code) return;
     const updated = addSimulatedPlayer(room.code);
     if (updated) {
-      setRoom(updated);
-      broadcastRoomState(updated);
+      syncRoom(updated);
     }
   };
 
   const handleStartGame = () => {
-    if (!room) return;
-    window.alert(
-      `La partie "${room.gameId}" est prête avec ${room.players.length} joueurs ! Le plateau de jeu arrive en T11–T13.`
-    );
+    if (!room || room.hostId !== playerId) return;
+    if (room.players.length < 3) {
+      setHubError('Il faut au moins 3 joueurs pour lancer une partie de Loup-Garou.');
+      return;
+    }
+
+    const werewolfSettings = room.settings?.werewolf || room.settings?.[room.gameId] || {};
+    const gameState = createWerewolfGameState(room.players, werewolfSettings);
+    syncRoom({
+      ...room,
+      status: 'in_game',
+      gameState,
+    });
   };
 
-  // Écran 1 : Identification obligatoire
+  const handleGameAction = (action) => {
+    if (!room?.gameState) return;
+    const nextGameState = applyWerewolfAction(room.gameState, action, playerId);
+    if (nextGameState === room.gameState) return;
+
+    syncRoom({
+      ...room,
+      gameState: nextGameState,
+    });
+  };
+
+  const handleBackToLobby = () => {
+    if (!room) return;
+    syncRoom({
+      ...room,
+      status: 'lobby',
+      gameState: null,
+    });
+  };
+
   if (!hasUsername || isEditingUsername) {
     return (
       <LoginScreen
@@ -182,7 +256,6 @@ export default function App() {
     );
   }
 
-  // Écran 2 : Hub (Créer / Rejoindre)
   if (!room) {
     return (
       <HubScreen
@@ -195,8 +268,19 @@ export default function App() {
     );
   }
 
-  // Écran 3 : Lobby & Paramètres
   const currentUserIsHost = room.hostId === playerId;
+
+  if (room.gameState) {
+    return (
+      <GameBoard
+        gameState={room.gameState}
+        currentPlayerId={playerId}
+        isHost={currentUserIsHost}
+        onAction={handleGameAction}
+        onBackToLobby={handleBackToLobby}
+      />
+    );
+  }
 
   return (
     <LobbyScreen
