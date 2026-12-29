@@ -15,6 +15,8 @@ import {
   subscribeToRoom,
   broadcastRoomState,
   broadcastKick,
+  saveRoomRemote,
+  fetchRoomRemote,
 } from './services/realtimeClient';
 import {
   createWerewolfGameState,
@@ -79,20 +81,42 @@ export default function App() {
   const [hubError, setHubError] = useState('');
   const [isEditingUsername, setIsEditingUsername] = useState(false);
 
+  // Recharge la salle en local puis via Supabase après un rafraîchissement
   useEffect(() => {
-    if (!roomCode) {
-      setRoom(null);
-      return;
+    let cancelled = false;
+
+    async function restoreRoom() {
+      if (!roomCode) {
+        if (!cancelled) setRoom(null);
+        return;
+      }
+
+      const existing = getRoom(roomCode);
+      if (existing) {
+        if (!cancelled) setRoom(existing);
+        return;
+      }
+
+      const remoteRoom = await fetchRoomRemote(roomCode);
+      if (cancelled) return;
+
+      if (!remoteRoom) {
+        clearSessionRoom();
+        setRoom(null);
+        return;
+      }
+
+      saveRoom(remoteRoom);
+      setRoom(remoteRoom);
     }
-    const existing = getRoom(roomCode);
-    if (!existing) {
-      clearSessionRoom();
-      setRoom(null);
-      return;
-    }
-    setRoom(existing);
+
+    restoreRoom();
+    return () => {
+      cancelled = true;
+    };
   }, [roomCode, clearSessionRoom]);
 
+  // Synchronisation temps réel (Supabase ou fallback local multi-onglets)
   useEffect(() => {
     if (!room?.code) return undefined;
 
@@ -123,6 +147,7 @@ export default function App() {
     if (!nextRoom?.code) return;
     saveRoom(nextRoom);
     setRoom(nextRoom);
+    saveRoomRemote(nextRoom);
     broadcastRoomState(nextRoom);
   };
 
@@ -141,16 +166,29 @@ export default function App() {
     });
     setRoom(newRoom);
     enterRoom(newRoom.code, true);
+    saveRoomRemote(newRoom);
     broadcastRoomState(newRoom);
   };
 
-  const handleJoinRoom = (code) => {
+  const handleJoinRoom = async (code) => {
     setHubError('');
-    const result = joinRoom({
+    let result = joinRoom({
       code,
       playerId,
       playerName: username,
     });
+
+    if (!result.ok) {
+      const remoteRoom = await fetchRoomRemote(code);
+      if (remoteRoom) {
+        saveRoom(remoteRoom);
+        result = joinRoom({
+          code,
+          playerId,
+          playerName: username,
+        });
+      }
+    }
 
     if (!result.ok) {
       setHubError(result.error);
@@ -159,6 +197,7 @@ export default function App() {
 
     setRoom(result.room);
     enterRoom(result.room.code, result.room.hostId === playerId);
+    saveRoomRemote(result.room);
     broadcastRoomState(result.room);
   };
 
@@ -166,6 +205,7 @@ export default function App() {
     if (room?.code) {
       const updated = leaveRoom({ code: room.code, playerId });
       if (updated) {
+        saveRoomRemote(updated);
         broadcastRoomState(updated);
       }
     }
@@ -199,6 +239,7 @@ export default function App() {
     });
     if (result.ok && result.room) {
       setRoom(result.room);
+      saveRoomRemote(result.room);
       broadcastKick(room.code, targetId, result.room);
     }
   };

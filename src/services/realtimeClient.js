@@ -131,3 +131,23 @@ export async function broadcastKick(roomCode, targetPlayerId, room) {
     }
   });
 }
+export async function saveRoomRemote(room) {
+  if (!supabase || !room?.code) return;
+  const code = String(room.code).trim().toUpperCase();
+  await supabase
+    .from('rooms')
+    .upsert({ code, data: room, updated_at: new Date().toISOString() }, { onConflict: 'code' });
+}
+
+export async function fetchRoomRemote(roomCode) {
+  if (!supabase || !roomCode) return null;
+  const code = String(roomCode).trim().toUpperCase();
+  const { data, error } = await supabase
+    .from('rooms')
+    .select('data')
+    .eq('code', code)
+    .maybeSingle();
+
+  if (error || !data?.data) return null;
+  return data.data;
+}
