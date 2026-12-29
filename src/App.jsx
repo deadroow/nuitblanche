@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useSession } from './store/useSession';
 import {
   getRoom,
+  saveRoom,
   createRoom,
   joinRoom,
   leaveRoom,
@@ -10,6 +11,11 @@ import {
   setRoomGame,
   updateGameSettings,
 } from './services/roomService';
+import {
+  subscribeToRoom,
+  broadcastRoomState,
+  broadcastKick,
+} from './services/realtimeClient';
 import LoginScreen from './screens/LoginScreen';
 import HubScreen from './screens/HubScreen';
 import LobbyScreen from './screens/LobbyScreen';
@@ -44,6 +50,33 @@ export default function App() {
     setRoom(existing);
   }, [roomCode, clearSessionRoom]);
 
+  // Synchronisation temps réel (Supabase ou fallback local multi-onglets)
+  useEffect(() => {
+    if (!room?.code) return undefined;
+
+    const unsubscribe = subscribeToRoom(room.code, {
+      onRoomSync: (incomingRoom) => {
+        if (!incomingRoom?.code) return;
+        saveRoom(incomingRoom);
+        setRoom(incomingRoom);
+      },
+      onPlayerKicked: ({ targetPlayerId, room: updatedRoom }) => {
+        if (targetPlayerId === playerId) {
+          setRoom(null);
+          clearSessionRoom();
+          setHubError('Tu as été expulsé de cette salle par l’hôte.');
+          return;
+        }
+        if (updatedRoom) {
+          saveRoom(updatedRoom);
+          setRoom(updatedRoom);
+        }
+      },
+    });
+
+    return () => unsubscribe();
+  }, [room?.code, playerId, clearSessionRoom]);
+
   const handleLoginContinue = (pseudo) => {
     setUsername(pseudo);
     setIsEditingUsername(false);
@@ -59,6 +92,7 @@ export default function App() {
     });
     setRoom(newRoom);
     enterRoom(newRoom.code, true);
+    broadcastRoomState(newRoom);
   };
 
   const handleJoinRoom = (code) => {
@@ -76,11 +110,15 @@ export default function App() {
 
     setRoom(result.room);
     enterRoom(result.room.code, result.room.hostId === playerId);
+    broadcastRoomState(result.room);
   };
 
   const handleLeaveRoom = () => {
     if (room?.code) {
-      leaveRoom({ code: room.code, playerId });
+      const updated = leaveRoom({ code: room.code, playerId });
+      if (updated) {
+        broadcastRoomState(updated);
+      }
     }
     setRoom(null);
     clearSessionRoom();
@@ -90,13 +128,19 @@ export default function App() {
   const handleSelectGame = (gameId) => {
     if (!room?.code) return;
     const updated = setRoomGame(room.code, playerId, gameId);
-    if (updated) setRoom(updated);
+    if (updated) {
+      setRoom(updated);
+      broadcastRoomState(updated);
+    }
   };
 
   const handleUpdateSettings = (gameId, partialSettings) => {
     if (!room?.code) return;
     const updated = updateGameSettings(room.code, playerId, gameId, partialSettings);
-    if (updated) setRoom(updated);
+    if (updated) {
+      setRoom(updated);
+      broadcastRoomState(updated);
+    }
   };
 
   const handleKickPlayer = (targetId) => {
@@ -108,13 +152,17 @@ export default function App() {
     });
     if (result.ok && result.room) {
       setRoom(result.room);
+      broadcastKick(room.code, targetId, result.room);
     }
   };
 
   const handleSimulatePlayer = () => {
     if (!room?.code) return;
     const updated = addSimulatedPlayer(room.code);
-    if (updated) setRoom(updated);
+    if (updated) {
+      setRoom(updated);
+      broadcastRoomState(updated);
+    }
   };
 
   const handleStartGame = () => {
