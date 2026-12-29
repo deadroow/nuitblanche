@@ -1,62 +1,166 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { useSession } from './store/useSession';
+import {
+  getRoom,
+  createRoom,
+  joinRoom,
+  leaveRoom,
+  kickPlayer,
+  addSimulatedPlayer,
+  setRoomGame,
+  updateGameSettings,
+} from './services/roomService';
+import LoginScreen from './screens/LoginScreen';
+import HubScreen from './screens/HubScreen';
+import LobbyScreen from './screens/LobbyScreen';
 
 export default function App() {
-  const [username, setUsername] = useState('');
-  const [submitted, setSubmitted] = useState(false);
+  const {
+    playerId,
+    username,
+    roomCode,
+    hasUsername,
+    setUsername,
+    enterRoom,
+    leaveRoom: clearSessionRoom,
+  } = useSession();
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (!username.trim()) return;
-    setSubmitted(true);
+  const [room, setRoom] = useState(() => (roomCode ? getRoom(roomCode) : null));
+  const [hubError, setHubError] = useState('');
+  const [isEditingUsername, setIsEditingUsername] = useState(false);
+
+  // Recharge la salle si un roomCode est déjà en session après un rafraîchissement
+  useEffect(() => {
+    if (!roomCode) {
+      setRoom(null);
+      return;
+    }
+    const existing = getRoom(roomCode);
+    if (!existing) {
+      clearSessionRoom();
+      setRoom(null);
+      return;
+    }
+    setRoom(existing);
+  }, [roomCode, clearSessionRoom]);
+
+  const handleLoginContinue = (pseudo) => {
+    setUsername(pseudo);
+    setIsEditingUsername(false);
+    setHubError('');
   };
 
-  return (
-    <main className="min-h-screen flex items-center justify-center p-4 bg-slate-950 text-slate-100">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
-        <h1 className="text-2xl font-bold tracking-tight text-indigo-400">
-          NuitBlanche
-        </h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Plateforme multi-jeux en ligne — en cours de construction.
-        </p>
+  const handleCreateRoom = (code) => {
+    setHubError('');
+    const newRoom = createRoom({
+      code,
+      hostId: playerId,
+      hostName: username,
+    });
+    setRoom(newRoom);
+    enterRoom(newRoom.code, true);
+  };
 
-        {!submitted ? (
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            <div>
-              <label htmlFor="pseudo" className="block text-sm font-medium text-slate-300">
-                Ton pseudo
-              </label>
-              <input
-                id="pseudo"
-                type="text"
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Ex: LoupAlpha"
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full rounded-xl bg-indigo-600 py-2.5 font-semibold text-white hover:bg-indigo-500 transition"
-            >
-              Continuer
-            </button>
-          </form>
-        ) : (
-          <div className="mt-6 space-y-4">
-            <p className="rounded-xl bg-slate-950 border border-slate-800 p-4 text-sm">
-              Bienvenue <span className="font-semibold text-indigo-400">{username}</span> ! Le déploiement Vercel fonctionne.
-            </p>
-            <button
-              onClick={() => setSubmitted(false)}
-              className="w-full rounded-xl bg-slate-800 py-2 text-sm text-slate-200 hover:bg-slate-700 transition"
-            >
-              Changer de pseudo
-            </button>
-          </div>
-        )}
-      </div>
-    </main>
+  const handleJoinRoom = (code) => {
+    setHubError('');
+    const result = joinRoom({
+      code,
+      playerId,
+      playerName: username,
+    });
+
+    if (!result.ok) {
+      setHubError(result.error);
+      return;
+    }
+
+    setRoom(result.room);
+    enterRoom(result.room.code, result.room.hostId === playerId);
+  };
+
+  const handleLeaveRoom = () => {
+    if (room?.code) {
+      leaveRoom({ code: room.code, playerId });
+    }
+    setRoom(null);
+    clearSessionRoom();
+    setHubError('');
+  };
+
+  const handleSelectGame = (gameId) => {
+    if (!room?.code) return;
+    const updated = setRoomGame(room.code, playerId, gameId);
+    if (updated) setRoom(updated);
+  };
+
+  const handleUpdateSettings = (gameId, partialSettings) => {
+    if (!room?.code) return;
+    const updated = updateGameSettings(room.code, playerId, gameId, partialSettings);
+    if (updated) setRoom(updated);
+  };
+
+  const handleKickPlayer = (targetId) => {
+    if (!room?.code) return;
+    const result = kickPlayer({
+      code: room.code,
+      requesterId: playerId,
+      targetId,
+    });
+    if (result.ok && result.room) {
+      setRoom(result.room);
+    }
+  };
+
+  const handleSimulatePlayer = () => {
+    if (!room?.code) return;
+    const updated = addSimulatedPlayer(room.code);
+    if (updated) setRoom(updated);
+  };
+
+  const handleStartGame = () => {
+    if (!room) return;
+    window.alert(
+      `La partie "${room.gameId}" est prête avec ${room.players.length} joueurs ! Le plateau de jeu arrive en T11–T13.`
+    );
+  };
+
+  // Écran 1 : Identification obligatoire
+  if (!hasUsername || isEditingUsername) {
+    return (
+      <LoginScreen
+        initialUsername={username}
+        onContinue={handleLoginContinue}
+      />
+    );
+  }
+
+  // Écran 2 : Hub (Créer / Rejoindre)
+  if (!room) {
+    return (
+      <HubScreen
+        username={username}
+        onEditUsername={() => setIsEditingUsername(true)}
+        onCreateRoom={handleCreateRoom}
+        onJoinRoom={handleJoinRoom}
+        errorMessage={hubError}
+      />
+    );
+  }
+
+  // Écran 3 : Lobby & Paramètres
+  const currentUserIsHost = room.hostId === playerId;
+
+  return (
+    <LobbyScreen
+      room={room}
+      currentPlayerId={playerId}
+      isHost={currentUserIsHost}
+      onLeaveRoom={handleLeaveRoom}
+      onSelectGame={handleSelectGame}
+      onUpdateSettings={handleUpdateSettings}
+      onKickPlayer={handleKickPlayer}
+      onSimulatePlayer={handleSimulatePlayer}
+      onStartGame={handleStartGame}
+    />
   );
 }
